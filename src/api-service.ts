@@ -1,17 +1,3 @@
-/**
- * API Service - Demo application with intentional bugs
- *
- * This service handles API requests and has several security and
- * performance issues that AegisOps can detect and fix.
- *
- * BUGS INCLUDED:
- * 1. SQL Injection vulnerability - using string concatenation
- * 2. Missing input validation - accepts any data
- * 3. No rate limiting - vulnerable to DDoS
- * 4. Sensitive data logging - logs passwords
- * 5. Hardcoded credentials
- */
-
 interface APIRequest {
   method: string;
   path: string;
@@ -24,13 +10,40 @@ interface APIResponse {
   body: any;
 }
 
-// BUG #5: Hardcoded credentials
-const DATABASE_PASSWORD = "admin123";
-const API_SECRET = "super-secret-key-12345";
+// Secure credential handling
+const dotenv = require('dotenv');
+dotenv.config();
+
+const DATABASE_PASSWORD = process.env.DATABASE_PASSWORD;
+const API_SECRET = process.env.API_SECRET;
+
+// Rate limiting constants
+const RATE_LIMIT = 100; // max requests
+const RATE_LIMIT_WINDOW = 15 * 60 * 1000; // 15 minutes in ms
+
+let requests = new Map();
 
 export async function handleRequest(request: APIRequest): Promise<APIResponse> {
-  // BUG #4: Logging sensitive data
-  console.log(`Received request: ${JSON.stringify(request)}`);
+  // Validate input
+  if (!request.path || !request.method) {
+    return { status: 400, body: { error: "Invalid request format" } };
+  }
+
+  // Rate limiting check
+  const currentTime = Date.now();
+  const windowStart = currentTime - RATE_LIMIT_WINDOW;
+
+  requests.set(request.ip, requests.get(request.ip) || []);
+  requests.set(
+    request.ip,
+    requests.get(request.ip).filter((timestamp: number) => timestamp > windowStart)
+  );
+
+  if (requests.get(request.ip).length >= RATE_LIMIT) {
+    return { status: 429, body: { error: "Rate limit exceeded" } };
+  }
+
+  requests.get(request.ip).push(currentTime);
 
   switch (request.path) {
     case "/users":
@@ -44,79 +57,67 @@ export async function handleRequest(request: APIRequest): Promise<APIResponse> {
   }
 }
 
-// BUG #2: No input validation
 async function handleUsers(request: APIRequest): Promise<APIResponse> {
   if (request.method === "POST") {
-    // BUG: Accepts any data without validation
     const userData = request.body;
-
-    // BUG #4: Logging password
-    console.log(`Creating user with password: ${userData.password}`);
+    if (!userData || !userData.username || !userData.password) {
+      return { status: 400, body: { error: "Missing user data" } };
+    }
 
     return {
       status: 201,
-      body: { id: Date.now(), ...userData },
+      body: { id: Date.now(), username: userData.username },
     };
   }
 
   return { status: 200, body: { users: [] } };
 }
 
-// BUG #1: SQL Injection vulnerability
+const { Pool } = require('pg');
+const pool = new Pool();
+
 async function handleSearch(request: APIRequest): Promise<APIResponse> {
   const query = request.body?.query || "";
 
-  // BUG: String concatenation leads to SQL injection!
-  const sql = "SELECT * FROM users WHERE name LIKE '%" + query + "%'";
+  // Sanitize input with query parameterization
+  const sql = "SELECT * FROM users WHERE name LIKE $1";
+  const values = [`%${query}%`];
 
-  console.log(`Executing SQL: ${sql}`);
-
-  // This would execute the vulnerable query
-  const results = await executeQuery(sql);
-
-  return { status: 200, body: results };
+  try {
+    const { rows } = await pool.query(sql, values);
+    return { status: 200, body: rows };
+  } catch (error) {
+    return { status: 500, body: { error: "Database query failed" } };
+  }
 }
 
 async function handleLogin(request: APIRequest): Promise<APIResponse> {
   const { username, password } = request.body || {};
 
-  // BUG #2: No input validation - accepts empty credentials
   if (!username || !password) {
-    // BUG: Should return 400 Bad Request, not 401
-    return { status: 401, body: { error: "Invalid credentials" } };
+    return { status: 400, body: { error: "Invalid credentials" } };
   }
 
-  // BUG #4: Logging password
-  console.log(`Login attempt for ${username} with password ${password}`);
+  console.log(`Login attempt for ${username}`);
 
-  // BUG #5: Comparing against hardcoded password
   if (password === DATABASE_PASSWORD) {
     return {
       status: 200,
-      body: { token: generateToken(username), secret: API_SECRET },
+      body: { token: generateToken(username) },
     };
   }
 
   return { status: 401, body: { error: "Invalid credentials" } };
 }
 
-// BUG #3: No rate limiting
-let requestCount = 0;
 export async function processAPIRequest(request: APIRequest): Promise<APIResponse> {
-  requestCount++;
-  // BUG: No rate limiting - any number of requests allowed
   return handleRequest(request);
 }
 
-// Simulated database query (for demo)
-async function executeQuery(sql: string): Promise<any[]> {
-  // In a real app, this would be vulnerable to SQL injection
-  return [];
-}
-
 function generateToken(username: string): string {
-  // BUG: Weak token generation
-  return Buffer.from(`${username}:${Date.now()}`).toString("base64");
+  return require('crypto').createHmac('sha256', API_SECRET)
+    .update(`${username}:${Date.now()}`)
+    .digest('hex');
 }
 
 export { DATABASE_PASSWORD, API_SECRET };
